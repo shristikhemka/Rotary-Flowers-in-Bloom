@@ -1,7 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 const env = process.env;
-const db = createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY);
+const missing = ['SUPABASE_URL','SUPABASE_SECRET_KEY','APP_SECRET'].filter(k => !env[k]);
+let db;
 const OPEN = Date.parse('2027-01-08T16:00:00+05:30'), CLOSE = Date.parse('2027-01-09T19:00:00+05:30');
 const hmac = s => crypto.createHmac('sha256', env.APP_SECRET).update(String(s)).digest('hex');
 
@@ -10,7 +11,7 @@ const GROUPS = `Is a club president|Speaks Maithili|Has two children|Loves litti
 Is a club secretary|Speaks Bhojpuri|Is a grandparent|Has been to Deoghar|Prefers chai to coffee|Has their spouse here|Has volunteered at a polio drive|Has studied abroad|Is or was an assistant governor
 Joined Rotary in the last 2 years|Speaks Magahi|Has attended an RI Convention|Celebrates Chhath at home|Does yoga|Loves old Hindi songs|Has attended an earlier conference|Is under 40|Has been a Rotarian for 25+ years
 Is a club treasurer|Loves dhuska|Has a daughter|Has visited Nalanda|Loves cooking|Has been to Kanyakumari|Has organised a health camp|Was a Rotaractor or Interactor|Has been an RIPR
-Is wearing a Rotary pin|Has seen Hundru Falls|Has a son|Has served as a conference aide|Grows plants at home|Plays cricket or badminton|Has donated blood|Is 60+ and going strong|Has been club president twice
+Is wearing a Rotary pin|Has seen Burj Khalifa|Has 2 sons|Has served as a conference aide|Grows plants at home|Plays cricket or badminton|Has donated blood|Is 60+ and going strong|Has been club president twice
 Has planted trees with their club|Speaks 3+ languages|Has a family member in Rotary|Has visited Kashmir|Is in a 100% Paul Harris Fellow club|Has the same first initial as you|Has sponsored a new member|Has been married 25+ years|Is a Paul Harris Fellow
 Has visited another club's meeting|Has done a rural project in Bihar or Jharkhand|Has a grandchild under 5|Owns something in Madhubani art|Has been on a toy train|Can whistle a tune|Has worked on a school project|Was born in the 1970s|Has started a TRF endowment fund
 Knows the Four-Way Test|Has hosted a Rotarian at home|Has three or more siblings|Has seen the Taj Mahal|Plays a musical instrument|Lives in a different state from you|Has hosted a club event|Has children working in another city|Has started a Global Grant project
@@ -34,12 +35,29 @@ async function state(me) {
 export default async function handler(req, res) {
   const fail = (error, code = 400) => res.status(code).json({ error });
   try {
+    if (missing.length) return fail('Missing in Vercel: ' + missing.join(', ') + '. Add them, then redeploy.', 400);
+    db ||= createClient(env.SUPABASE_URL.trim(), env.SUPABASE_SECRET_KEY.trim());
+    if (req.method === 'GET') {
+      const r = await db.from('players').select('id', { count: 'exact', head: true });
+      if (r.error) return fail('Database problem: ' + (r.error.message || 'check SUPABASE_URL, SUPABASE_SECRET_KEY and that setup.sql was run') + ' (status ' + r.status + ')', 500);
+      return res.json({ ok: true, players: r.count });
+    }
     const b = req.body || {};
-    if (String(b.code).trim().toLowerCase() !== env.EVENT_CODE.toLowerCase()) return fail('That event code is not right.', 403);
     if (b.action === 'people') {
       let all = [];
       for (let i = 0; ; i += 1000) { const d = ok(await db.from('players').select('id,name,club').order('name').range(i, i + 999)); all = all.concat(d); if (d.length < 1000) break; }
       return res.json({ people: all });
+    }
+    if (b.action === 'register') {
+      const name = String(b.name || '').trim().replace(/\s+/g, ' ').slice(0, 60), club = String(b.club || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      if (!name || !club) return fail('Enter your name and club.');
+      if (!/^\d{4}$/.test(b.pin)) return fail('Choose a 4-digit PIN.');
+      const like = s => s.replace(/[\\%_]/g, '\\$&');
+      if (ok(await db.from('players').select('id').ilike('name', like(name)).ilike('club', like(club))).length) return fail('That name is already listed. Search for it above, or ask the help desk.');
+      const { id } = ok(await db.from('players').insert({ name, club, grid: makeGrid() }).select('id').single());
+      const pin = hmac(id + ':' + b.pin);
+      ok(await db.from('players').update({ pin }).eq('id', id));
+      return res.json({ id, token: hmac('t' + pin), ...(await state(id)) });
     }
     if (b.action === 'login') {
       if (!/^\d{4}$/.test(b.pin)) return fail('Enter a 4-digit PIN.');
@@ -79,5 +97,5 @@ export default async function handler(req, res) {
       return res.json(await state(b.id));
     }
     return fail('Unknown request.');
-  } catch (e) { console.error(e); return fail('Something went wrong. Please try again.', 500); }
+  } catch (e) { console.error(e); return fail('Something went wrong' + (env.TEST_MODE === 'true' ? ': ' + e.message : '. Please try again.'), 500); }
 }
