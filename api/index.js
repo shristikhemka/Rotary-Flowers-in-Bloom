@@ -102,7 +102,7 @@ export default async function handler(req, res) {
       if (mine.some(m => m.hash === hash && m.person_id === b.person && m.tile === b.tile)) return res.json(await state(b.id));
       if (mine.some(m => m.person_id === b.person)) return fail('You have already added this person.');
       if (mine.some(m => m.hash === hash)) return fail('This photo is already on another tile.');
-      if (mine.length >= 20) return fail('You have reached 20 people. Remove one to add another.');
+      if (mine.length >= 21) return fail('You have reached 21 people. Remove one to add another.');
       if (!Number.isInteger(b.tile) || b.tile < 0 || b.tile > 8) return fail('Choose a tile.');
       const t = task(p.grid[b.tile]), path = `${b.id}/${crypto.randomUUID()}.jpg`;
       ok(await db.storage.from('selfies').upload(path, img, { contentType: 'image/jpeg' }));
